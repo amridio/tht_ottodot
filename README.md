@@ -16,6 +16,15 @@ but it's a cosmetic selector, not real authentication — see Assumptions.
 - PostgreSQL (via Docker Compose), raw SQL with `pg`
 - Vitest for tests
 
+## Time spent
+
+Roughly 4 hours, in line with the suggested timebox:
+
+- Schema, transaction/race-condition logic, API routes: ~1.5h
+- Seed data + test suite (including the concurrency test): ~1h
+- Booking UI, admin dashboard, and styling pass: ~1h
+- README / AI_USAGE / verification pass: ~0.5h
+
 ## Running it
 
 Requirements: Node 20+, Docker.
