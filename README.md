@@ -6,8 +6,9 @@ can pull a class roster. The system is built to stay correct under duplicate
 bookings, overbooking, payment failures, and two parents racing for the last
 seat in a class.
 
-Scope: trial bookings only. No regular enrollment, no auth, no real payment
-gateway.
+Scope: trial bookings only. No regular enrollment, no real payment gateway.
+The "signed in as" parent switcher scopes which children you can book for,
+but it's a cosmetic selector, not real authentication — see Assumptions.
 
 ## Stack
 
@@ -187,7 +188,11 @@ instance:
 
 ## Assumptions
 
-- No authentication — parent/student IDs are picked from seed data.
+- No real authentication. The "signed in as" parent dropdown on the booking
+  page scopes the child picker to that parent's own children (stored
+  client-side, no session/cookie) so the demo behaves like a logged-in
+  parent — but there's no password and nothing stops picking a different
+  parent from the dropdown. The `/admin` view has no access control at all.
 - Single currency, no real payment gateway.
 - One trial class capacity value per class (default 4), not configurable
   per-request.
@@ -197,9 +202,8 @@ instance:
 ## What was deliberately cut
 
 - Real payment gateway integration.
-- Auth / real parent accounts.
+- Real authentication (passwords, sessions, admin access control).
 - Reserve-on-pending capacity with a background expiry/cleanup job.
-- Polished UI/styling beyond a functional flow.
 - Idempotency keys on the pay endpoint (a real client could double-submit a
   payment call; not handled here).
 

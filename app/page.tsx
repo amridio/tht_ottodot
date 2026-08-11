@@ -1,8 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  Alert,
+  Avatar,
+  Button,
+  Card,
+  EmptyState,
+  ProgressBar,
+  Skeleton,
+  StatusBadge,
+} from "@/components/ui";
 
-type Student = { id: number; name: string; parent_name: string };
+type Parent = { id: number; name: string; email: string };
+type Student = { id: number; name: string; parent_name: string; parent_id?: number };
 type ClassRow = {
   id: number;
   subject: string;
@@ -24,38 +35,66 @@ type RosterEntry = {
   student_name: string;
 };
 
-const STATUS_STYLE: Record<string, string> = {
-  pending_payment: "bg-amber-100 text-amber-800",
-  confirmed: "bg-emerald-100 text-emerald-800",
-  payment_failed: "bg-red-100 text-red-800",
-  cancelled: "bg-neutral-200 text-neutral-700",
-};
+const PARENT_STORAGE_KEY = "ottodot_parent_id";
 
 export default function Home() {
+  const [parents, setParents] = useState<Parent[]>([]);
+  const [parentId, setParentId] = useState<number | null>(null);
   const [students, setStudents] = useState<Student[]>([]);
   const [classes, setClasses] = useState<ClassRow[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [studentId, setStudentId] = useState<number | null>(null);
   const [selectedClass, setSelectedClass] = useState<ClassRow | null>(null);
   const [booking, setBooking] = useState<Booking | null>(null);
   const [roster, setRoster] = useState<RosterEntry[]>([]);
-  const [message, setMessage] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [rosterLoading, setRosterLoading] = useState(false);
+  const [message, setMessage] = useState<{
+    tone: "success" | "error" | "info";
+    text: string;
+  } | null>(null);
+  const [bookingLoading, setBookingLoading] = useState(false);
+  const [payLoading, setPayLoading] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [studentsRes, classesRes] = await Promise.all([
+      const [parentsRes, studentsRes, classesRes] = await Promise.all([
+        fetch("/api/parents").then((r) => r.json()),
         fetch("/api/students").then((r) => r.json()),
         fetch("/api/classes").then((r) => r.json()),
       ]);
       if (cancelled) return;
+      const loadedParents: Parent[] = parentsRes.parents ?? [];
+      setParents(loadedParents);
       setStudents(studentsRes.students ?? []);
       setClasses(classesRes.classes ?? []);
+
+      const stored = Number(localStorage.getItem(PARENT_STORAGE_KEY));
+      const initialParent = loadedParents.find((p) => p.id === stored)
+        ? stored
+        : (loadedParents[0]?.id ?? null);
+      setParentId(initialParent);
+
+      setInitialLoading(false);
     })();
     return () => {
       cancelled = true;
     };
   }, []);
+
+  function handleParentChange(id: number) {
+    setParentId(id);
+    setStudentId(null);
+    setSelectedClass(null);
+    setBooking(null);
+    setMessage(null);
+    localStorage.setItem(PARENT_STORAGE_KEY, String(id));
+  }
+
+  const myChildren = useMemo(
+    () => students.filter((s) => s.parent_id === parentId),
+    [students, parentId],
+  );
 
   async function refreshClasses() {
     const res = await fetch("/api/classes").then((r) => r.json());
@@ -63,10 +102,15 @@ export default function Home() {
   }
 
   async function loadRoster(id: number) {
-    const res = await fetch(`/api/classes/${id}/roster`).then((r) =>
-      r.json(),
-    );
-    setRoster(res.roster ?? []);
+    setRosterLoading(true);
+    try {
+      const res = await fetch(`/api/classes/${id}/roster`).then((r) =>
+        r.json(),
+      );
+      setRoster(res.roster ?? []);
+    } finally {
+      setRosterLoading(false);
+    }
   }
 
   function selectClass(c: ClassRow) {
@@ -78,7 +122,7 @@ export default function Home() {
 
   async function handleBook() {
     if (!studentId || !selectedClass) return;
-    setLoading(true);
+    setBookingLoading(true);
     setMessage(null);
     setBooking(null);
     try {
@@ -89,19 +133,19 @@ export default function Home() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setMessage(data.error ?? "Booking failed");
+        setMessage({ tone: "error", text: data.error ?? "Booking failed" });
         return;
       }
       setBooking(data.booking);
-      setMessage("Booking created — awaiting payment.");
+      setMessage({ tone: "info", text: "Booking created — awaiting payment." });
     } finally {
-      setLoading(false);
+      setBookingLoading(false);
     }
   }
 
   async function handlePay(forceOutcome?: "success" | "fail") {
     if (!booking) return;
-    setLoading(true);
+    setPayLoading(forceOutcome ?? "random");
     setMessage(null);
     try {
       const res = await fetch(`/api/bookings/${booking.id}/pay`, {
@@ -111,57 +155,132 @@ export default function Home() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setMessage(data.error ?? "Payment failed");
+        setMessage({ tone: "error", text: data.error ?? "Payment failed" });
         return;
       }
       setBooking(data.booking);
-      setMessage(
-        data.booking.status === "confirmed"
-          ? "Payment successful — seat confirmed!"
-          : data.booking.status === "payment_failed"
-            ? "Payment declined."
-            : `Payment processed, but ${data.booking.cancel_reason}.`,
-      );
+      setMessage({
+        tone: data.booking.status === "confirmed" ? "success" : "error",
+        text:
+          data.booking.status === "confirmed"
+            ? "Payment successful — seat confirmed."
+            : data.booking.status === "payment_failed"
+              ? "Payment declined — no seat was charged or reserved."
+              : `Payment processed, but ${data.booking.cancel_reason}.`,
+      });
       await refreshClasses();
       if (selectedClass) await loadRoster(selectedClass.id);
     } finally {
-      setLoading(false);
+      setPayLoading(null);
     }
   }
 
-  const selectedStudent = students.find((s) => s.id === studentId) ?? null;
+  const selectedStudent = useMemo(
+    () => students.find((s) => s.id === studentId) ?? null,
+    [students, studentId],
+  );
+
+  const step = !studentId ? 1 : !selectedClass ? 2 : 3;
 
   return (
-    <div className="max-w-5xl mx-auto px-6 py-10">
+    <div className="mx-auto max-w-5xl px-6 py-10">
       <div className="mb-8">
         <h1 className="text-2xl font-semibold tracking-tight">
           Book a trial class
         </h1>
-        <p className="text-neutral-500 mt-1">
+        <p className="mt-1 text-neutral-500">
           Pick a child, choose an open trial, and complete payment.
         </p>
       </div>
 
-      <div className="mb-8 max-w-xs">
-        <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-          Child
-        </label>
-        <select
-          className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-3 py-2 text-sm"
-          value={studentId ?? ""}
-          onChange={(e) => setStudentId(Number(e.target.value) || null)}
-        >
-          <option value="">Select a child…</option>
-          {students.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name} — parent: {s.parent_name}
-            </option>
-          ))}
-        </select>
+      <ol className="mb-8 flex items-center gap-6 text-sm">
+        {[
+          { n: 1, label: "Choose child" },
+          { n: 2, label: "Choose class" },
+          { n: 3, label: "Pay" },
+        ].map((s, i) => (
+          <li key={s.n} className="flex items-center gap-2">
+            <span
+              className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-medium ${
+                step >= s.n
+                  ? "bg-neutral-900 text-white dark:bg-white dark:text-neutral-900"
+                  : "bg-neutral-200 text-neutral-500 dark:bg-neutral-800"
+              }`}
+            >
+              {s.n}
+            </span>
+            <span
+              className={
+                step >= s.n
+                  ? "text-neutral-900 dark:text-white"
+                  : "text-neutral-400"
+              }
+            >
+              {s.label}
+            </span>
+            {i < 2 && <span className="ml-4 h-px w-8 bg-neutral-200 dark:bg-neutral-800" />}
+          </li>
+        ))}
+      </ol>
+
+      <div className="mb-8 flex flex-wrap gap-6">
+        <div className="w-64">
+          <label className="mb-1 block text-sm font-medium text-neutral-700 dark:text-neutral-300">
+            Signed in as
+          </label>
+          {initialLoading ? (
+            <Skeleton className="h-10 w-full" />
+          ) : (
+            <select
+              className="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:focus-visible:ring-white"
+              value={parentId ?? ""}
+              onChange={(e) => handleParentChange(Number(e.target.value))}
+            >
+              {parents.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.email})
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        <div className="w-64">
+          <label className="mb-1 block text-sm font-medium text-neutral-700 dark:text-neutral-300">
+            Child
+          </label>
+          {initialLoading ? (
+            <Skeleton className="h-10 w-full" />
+          ) : (
+            <select
+              className="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:focus-visible:ring-white"
+              value={studentId ?? ""}
+              onChange={(e) => setStudentId(Number(e.target.value) || null)}
+            >
+              <option value="">Select a child…</option>
+              {myChildren.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-        <div className="md:col-span-2 grid sm:grid-cols-2 gap-4 content-start">
+      <div className="grid grid-cols-1 gap-8 md:grid-cols-3">
+        <div className="grid content-start gap-4 sm:grid-cols-2 md:col-span-2">
+          {initialLoading &&
+            Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} className="h-28 w-full rounded-2xl" />
+            ))}
+
+          {!initialLoading && classes.length === 0 && (
+            <Card className="sm:col-span-2 p-8">
+              <EmptyState>No trial classes available right now.</EmptyState>
+            </Card>
+          )}
+
           {classes.map((c) => {
             const full = c.seats_remaining <= 0;
             const isSelected = selectedClass?.id === c.id;
@@ -170,26 +289,34 @@ export default function Home() {
                 key={c.id}
                 disabled={full}
                 onClick={() => selectClass(c)}
-                className={`text-left rounded-xl border p-4 transition bg-white dark:bg-neutral-950 ${
+                className={`rounded-2xl border bg-white p-4 text-left shadow-sm transition dark:bg-neutral-950 ${
                   isSelected
-                    ? "border-neutral-900 dark:border-white ring-1 ring-neutral-900 dark:ring-white"
-                    : "border-neutral-200 dark:border-neutral-800 hover:border-neutral-400"
-                } ${full ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+                    ? "border-neutral-900 ring-1 ring-neutral-900 dark:border-white dark:ring-white"
+                    : "border-neutral-200 hover:border-neutral-400 dark:border-neutral-800"
+                } ${full ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
               >
-                <div className="font-medium">{c.subject}</div>
-                <div className="text-xs text-neutral-500 mt-1">
-                  {new Date(c.starts_at).toLocaleString()}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="font-medium">{c.subject}</div>
+                  {full && <StatusBadge status="cancelled" />}
+                </div>
+                <div className="mt-1 text-xs text-neutral-500">
+                  {new Date(c.starts_at).toLocaleString(undefined, {
+                    weekday: "short",
+                    month: "short",
+                    day: "numeric",
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
                 </div>
                 <div className="mt-3 flex items-center gap-2">
-                  <div className="h-1.5 flex-1 rounded-full bg-neutral-200 dark:bg-neutral-800 overflow-hidden">
-                    <div
-                      className={`h-full ${full ? "bg-red-400" : "bg-emerald-500"}`}
-                      style={{
-                        width: `${(c.confirmed_count / c.capacity) * 100}%`,
-                      }}
+                  <div className="flex-1">
+                    <ProgressBar
+                      value={c.confirmed_count}
+                      max={c.capacity}
+                      tone={full ? "danger" : "ok"}
                     />
                   </div>
-                  <span className="text-xs text-neutral-500 whitespace-nowrap">
+                  <span className="whitespace-nowrap text-xs text-neutral-500">
                     {c.seats_remaining}/{c.capacity} left
                   </span>
                 </div>
@@ -199,100 +326,114 @@ export default function Home() {
         </div>
 
         <div className="md:col-span-1">
-          <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-5 sticky top-20">
-            <h2 className="font-medium mb-3">Checkout</h2>
+          <Card className="sticky top-20 p-5">
+            <h2 className="mb-3 font-medium">Checkout</h2>
 
             {!selectedClass && (
-              <p className="text-sm text-neutral-500">
-                Select a trial class to get started.
-              </p>
+              <EmptyState>Select a trial class to get started.</EmptyState>
             )}
 
             {selectedClass && (
               <div className="space-y-3 text-sm">
-                <div>
-                  <div className="text-neutral-500">Child</div>
-                  <div>{selectedStudent?.name ?? "—"}</div>
+                <div className="flex items-center gap-2">
+                  {selectedStudent && <Avatar name={selectedStudent.name} />}
+                  <div>
+                    <div className="text-xs text-neutral-500">Child</div>
+                    <div className="font-medium">
+                      {selectedStudent?.name ?? "—"}
+                    </div>
+                  </div>
                 </div>
                 <div>
-                  <div className="text-neutral-500">Class</div>
-                  <div>{selectedClass.subject}</div>
+                  <div className="text-xs text-neutral-500">Class</div>
+                  <div className="font-medium">{selectedClass.subject}</div>
                 </div>
 
                 {!booking && (
-                  <button
-                    disabled={!studentId || loading}
+                  <Button
+                    className="w-full"
+                    disabled={!studentId}
+                    loading={bookingLoading}
                     onClick={handleBook}
-                    className="w-full rounded-lg bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 py-2 text-sm font-medium disabled:opacity-40"
                   >
                     Reserve &amp; continue to payment
-                  </button>
+                  </Button>
                 )}
 
                 {booking && booking.status === "pending_payment" && (
-                  <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-2">
-                    <div
-                      className={`inline-block text-xs px-2 py-0.5 rounded-full ${STATUS_STYLE[booking.status]}`}
-                    >
-                      {booking.status}
-                    </div>
-                    <button
-                      disabled={loading}
+                  <div className="space-y-2 border-t border-neutral-200 pt-3 dark:border-neutral-800">
+                    <StatusBadge status={booking.status} />
+                    <Button
+                      variant="secondary"
+                      className="w-full"
+                      loading={payLoading === "success"}
+                      disabled={!!payLoading}
                       onClick={() => handlePay("success")}
-                      className="w-full rounded-lg bg-emerald-600 text-white py-2 text-sm font-medium disabled:opacity-40"
                     >
                       Pay now (mock)
-                    </button>
+                    </Button>
                     <div className="flex gap-2">
-                      <button
-                        disabled={loading}
+                      <Button
+                        variant="outline"
+                        className="flex-1"
+                        loading={payLoading === "fail"}
+                        disabled={!!payLoading}
                         onClick={() => handlePay("fail")}
-                        className="flex-1 rounded-lg border border-neutral-300 dark:border-neutral-700 py-1.5 text-xs"
                       >
                         Force fail
-                      </button>
-                      <button
-                        disabled={loading}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        className="flex-1"
+                        loading={payLoading === "random"}
+                        disabled={!!payLoading}
                         onClick={() => handlePay()}
-                        className="flex-1 rounded-lg border border-neutral-300 dark:border-neutral-700 py-1.5 text-xs"
                       >
-                        Random outcome
-                      </button>
+                        Random
+                      </Button>
                     </div>
                   </div>
                 )}
 
                 {booking && booking.status !== "pending_payment" && (
-                  <div
-                    className={`inline-block text-xs px-2 py-0.5 rounded-full ${STATUS_STYLE[booking.status]}`}
-                  >
-                    {booking.status}
+                  <div className="border-t border-neutral-200 pt-3 dark:border-neutral-800">
+                    <StatusBadge status={booking.status} />
                   </div>
                 )}
 
-                {message && (
-                  <p className="text-sm text-neutral-600 dark:text-neutral-300 pt-1">
-                    {message}
-                  </p>
-                )}
+                {message && <Alert tone={message.tone}>{message.text}</Alert>}
               </div>
             )}
-          </div>
+          </Card>
 
           {selectedClass && (
-            <div className="mt-4 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-5">
-              <h2 className="font-medium mb-2 text-sm">
+            <Card className="mt-4 p-5">
+              <h2 className="mb-2 text-sm font-medium">
                 Confirmed roster — {selectedClass.subject}
               </h2>
-              <ul className="text-sm space-y-1">
-                {roster.length === 0 && (
-                  <li className="text-neutral-400">No confirmed students yet.</li>
-                )}
-                {roster.map((r) => (
-                  <li key={r.booking_id}>{r.student_name}</li>
-                ))}
-              </ul>
-            </div>
+              {rosterLoading ? (
+                <div className="space-y-2">
+                  <Skeleton className="h-4 w-2/3" />
+                  <Skeleton className="h-4 w-1/2" />
+                </div>
+              ) : roster.length === 0 ? (
+                <p className="text-sm text-neutral-400">
+                  No confirmed students yet.
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {roster.map((r) => (
+                    <li
+                      key={r.booking_id}
+                      className="flex items-center gap-2 text-sm"
+                    >
+                      <Avatar name={r.student_name} />
+                      {r.student_name}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
           )}
         </div>
       </div>
